@@ -1,0 +1,40 @@
+spring:
+  application:
+    name: ticket-service
+  cloud:
+    gcp:
+      project-id: ${SPRING_CLOUD_GCP_PROJECT_ID:clouddesk-local}
+      spanner:
+        instance-id: ${SPRING_CLOUD_GCP_SPANNER_INSTANCE_ID:clouddesk}
+        database: ${SPRING_CLOUD_GCP_SPANNER_DATABASE:servicedesk}
+        emulator:
+          enabled: false
+
+clouddesk:
+  tickets:
+    created-topic: ticket.created
+    updated-topic: ticket.updated
+    manage-topics: false
+    default-limit: 50
+    max-limit: 100
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    tracing:
+      endpoint: ${MANAGEMENT_OTLP_TRACING_ENDPOINT:http://127.0.0.1:4318/v1/traces}
+      export:
+        enabled: ${MANAGEMENT_OTLP_TRACING_EXPORT_ENABLED:false}
+
+server:
+  port: ${PORT:8080}
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never

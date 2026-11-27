@@ -1,0 +1,146 @@
+name: CloudDesk
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Test the ticket service
+        working-directory: ticket-service
+        run: mvn -B test
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install assistant dependencies
+        run: python -m pip install -r assistant/requirements.txt
+
+      - name: Test the assistant
+        working-directory: assistant
+        run: python -m pytest
+
+      - name: Test deployment checks
+        working-directory: deploy
+        run: python -m pytest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: portal/package-lock.json
+
+      - name: Test the portal
+        working-directory: portal
+        run: |
+          npm ci
+          npm test
+
+  containerize:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOYER_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Push images
+        env:
+          REGION: ${{ vars.GCP_REGION }}
+          PROJECT: ${{ vars.GCP_PROJECT }}
+          TAG: ${{ github.sha }}
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          registry="$REGION-docker.pkg.dev/$PROJECT/clouddesk"
+          docker build -t "$registry/ticket-service:$TAG" ticket-service
+          docker build -t "$registry/assistant:$TAG" assistant
+          docker build -t "$registry/portal:$TAG" portal
+          docker push "$registry/ticket-service:$TAG"
+          docker push "$registry/assistant:$TAG"
+          docker push "$registry/portal:$TAG"
+
+  deploy:
+    needs: containerize
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOYER_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy revisions
+        env:
+          REGION: ${{ vars.GCP_REGION }}
+          PROJECT: ${{ vars.GCP_PROJECT }}
+          TAG: ${{ github.sha }}
+        run: |
+          registry="$REGION-docker.pkg.dev/$PROJECT/clouddesk"
+          gcloud run services update clouddesk-ticket --region "$REGION" --container ticket --image "$registry/ticket-service:$TAG"
+          gcloud run services update clouddesk-assistant --region "$REGION" --container assistant --image "$registry/assistant:$TAG"
+          gcloud run services update clouddesk-portal --region "$REGION" --container portal --image "$registry/portal:$TAG"
+
+  verify:
+    needs: deploy
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOYER_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Smoke test and event delivery
+        working-directory: deploy
+        env:
+          SMOKE_USE_GCLOUD: "true"
+          REGION: ${{ vars.GCP_REGION }}
+          SMOKE_CUSTOMER_ID: ${{ vars.SMOKE_CUSTOMER_ID }}
+        run: |
+          ticket="$(gcloud run services describe clouddesk-ticket --region "$REGION" --format='value(status.url)')"
+          assistant="$(gcloud run services describe clouddesk-assistant --region "$REGION" --format='value(status.url)')"
+          portal="$(gcloud run services describe clouddesk-portal --region "$REGION" --format='value(status.url)')"
+          python smoke.py --ticket "$ticket" --assistant "$assistant" --portal "$portal"
+          python event_delivery.py --ticket "$ticket" --customer "$SMOKE_CUSTOMER_ID"

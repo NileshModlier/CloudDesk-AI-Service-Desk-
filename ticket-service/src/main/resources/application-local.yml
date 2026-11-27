@@ -1,0 +1,13 @@
+spring:
+  cloud:
+    gcp:
+      spanner:
+        emulator-host: localhost:9010
+        emulator:
+          enabled: true
+      pubsub:
+        emulator-host: localhost:8085
+
+clouddesk:
+  tickets:
+    manage-topics: true

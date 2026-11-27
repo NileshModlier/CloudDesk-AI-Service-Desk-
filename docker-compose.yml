@@ -1,0 +1,25 @@
+name: clouddesk
+
+services:
+  spanner-emulator:
+    image: gcr.io/cloud-spanner-emulator/emulator:1.5.59
+    container_name: clouddesk-spanner-emulator
+    ports:
+      - "9010:9010"
+      - "9020:9020"
+
+  pubsub-emulator:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    container_name: clouddesk-pubsub-emulator
+    command: ["gcloud", "beta", "emulators", "pubsub", "start", "--host-port=0.0.0.0:8085"]
+    ports:
+      - "8085:8085"
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.128.0
+    container_name: clouddesk-otel-collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./deploy/otel/collector-local.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4318:4318"
